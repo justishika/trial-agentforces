@@ -4,8 +4,7 @@ digraph {
 (Upload, Chat, Display, Download)"]
 	B [label="Agent Pipeline
 (LangChain Tools)"]
-	C [label="Groq LLM
-(llama-3.3-70b)"]
+	C [label="Gemini Pro Flash 2.5 LLM"]
 	D [label="FileReaderTool
 (PDF/TXT extract)"]
 	E [label="SummarizeTool
