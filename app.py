@@ -1,27 +1,19 @@
 import os
 import json
 import argparse
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_openai import ChatOpenAI
-# from langchain.llms import OpenAI
-from langchain.agents import initialize_agent, Tool
-from langchain.tools import BaseTool
-from langchain.prompts import PromptTemplate
+import google.generativeai as genai
+from typing import Any
 
-# --- LLM Setup (Groq API, OpenAI-compatible) ---
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-MODEL_NAME = "llama-3.3-70b-versatile"
-
-llm = ChatOpenAI(
-    openai_api_key=GROQ_API_KEY,
-    openai_api_base="https://api.groq.com/openai/v1",
-    model_name=MODEL_NAME,
-    temperature=0.2,
-    max_tokens=2048,
-)
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+genai.configure(api_key=GEMINI_API_KEY)
+MODEL_NAME = "gemini-pro" # or "gemini-pro-vision" for multimodal
+def gemini_chat(messages: list[str], temperature: float = 0.2, max_tokens: int = 2048) -> str:
+    model = genai.GenerativeModel(MODEL_NAME)
+    response = model.generate_content(messages, generation_config={"temperature": temperature, "max_output_tokens": max_tokens})
+    return response.text
 
 # --- Tools ---
-class FileReaderTool(BaseTool):
+class FileReaderTool:
     name: str = "file_reader"
     description: str = "Reads a legal document from a file path."
     def _run(self, file_path):
@@ -40,29 +32,21 @@ class FileReaderTool(BaseTool):
             with open(file_path, "r", encoding="ISO-8859-1") as f:
                 return f.read()
 
-class SummarizeTool(BaseTool):
+class SummarizeTool:
     name: str = "summarize"
     description: str = "Summarizes a section of legal text."
     def _run(self, text):
-        prompt = f"Summarize the following legal section in 2-3 bullet points:\n{text}"
-        messages = [
-            SystemMessage(content="You are a legal AI assistant."),
-            HumanMessage(content=prompt)
-        ]
-        return llm.invoke(messages).content
+        prompt = f"You are a legal AI assistant. Summarize the following legal section in 2-3 bullet points:\n{text}"
+        return gemini_chat([prompt])
 
-class ClauseMatchTool(BaseTool):
+class ClauseMatchTool:
     name: str = "clause_match"
     description: str = "Checks if a clause from the checklist is present in the document section."
     def _run(self, section, clause):
-        prompt = f"Does the following section address this checklist item?\nSection: {section}\nChecklist: {clause}\nAnswer yes/no and explain."
-        messages = [
-            SystemMessage(content="You are a legal AI assistant."),
-            HumanMessage(content=prompt)
-        ]
-        return llm.invoke(messages).content
+        prompt = f"You are a legal AI assistant. Does the following section address this checklist item?\nSection: {section}\nChecklist: {clause}\nAnswer yes/no and explain."
+        return gemini_chat([prompt])
 
-class JSONReportTool(BaseTool):
+class JSONReportTool:
     name: str = "json_report"
     description: str = "Writes a structured JSON report to a file."
     def _run(self, report, out_path):
@@ -83,8 +67,14 @@ def agent_reasoning(file_path, checklist_path, out_path):
     if not sections:
         sections = [doc_text]
 
-    # Summarize each section
-    summaries = [SummarizeTool()._run(sec) for sec in sections]
+    # Summarize the entire document in 2-3 main bullet points
+    summary_prompt = f"You are a legal AI assistant. Summarize the following legal document in 2-3 concise bullet points, focusing only on the main business terms and avoiding repetition or subheadings:\n{doc_text}"
+    try:
+        summary = gemini_chat([summary_prompt])
+    except Exception as e:
+        return {
+            "error": f"Gemini API error: {str(e)}"
+        }
 
     # Checklist validation
     validation = {}
@@ -111,17 +101,15 @@ def agent_reasoning(file_path, checklist_path, out_path):
 
     # Red flags and follow-up questions
     prompt_redflags = (
-        "Read the following legal document and checklist validation. "
+        "You are a legal AI assistant. Read the following legal document and checklist validation. "
         "List any risky terms, missing clauses, or red flags. "
         "Suggest 3 follow-up questions for a lawyer."
-        f"\nDocument Summary:\n{summaries}\nValidation:\n{json.dumps(validation, indent=2)}"
+        f"\nDocument Summary:\n{summary}\nValidation:\n{json.dumps(validation, indent=2)}"
     )
-    messages = [
-        SystemMessage(content="You are a legal AI assistant."),
-        HumanMessage(content=prompt_redflags)
-    ]
-    redflag_response = llm.invoke(messages).content
-    # Simple extraction (could be improved with structured output)
+    try:
+        redflag_response = gemini_chat([prompt_redflags])
+    except Exception as e:
+        redflag_response = f"Gemini API error: {str(e)}"
     red_flags = []
     questions = []
     for line in redflag_response.split('\n'):
@@ -132,28 +120,11 @@ def agent_reasoning(file_path, checklist_path, out_path):
 
     # Build report
     report = {
-        "summary": summaries,
+        "summary": summary,
         "validation": validation,
         "red_flags": red_flags,
         "questions": questions
     }
     JSONReportTool()._run(report, out_path)
     return report
-
-# --- CLI Interface ---
-def main():
-    parser = argparse.ArgumentParser(description="Legal Document AI Agent")
-    parser.add_argument("--file", required=True, help="Path to legal contract text file")
-    parser.add_argument("--checklist", required=True, help="Path to checklist JSON file")
-    parser.add_argument("--out", default="report.json", help="Path to save JSON report")
-    args = parser.parse_args()
-
-    if not GROQ_API_KEY:
-        raise ValueError("Missing GROQ_API_KEY environment variable.")
-
-    report = agent_reasoning(args.file, args.checklist, args.out)
-    print(f"=== Report saved to {args.out} ===")
-    print(json.dumps(report, indent=2, ensure_ascii=False))
-
-if __name__ == "__main__":
-    main()
+    # ...existing code...
